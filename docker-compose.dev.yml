@@ -1,0 +1,133 @@
+# DEV HOT-RELOAD OVERLAY — never used alone. Apply on top of the base files:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml \
+#     -f docker-compose.dev.yml --profile core --profile frontend up -d --build
+#
+# (= `make dev-hot`). The explicit `-f` chain is REQUIRED: passing any `-f`
+# disables Compose's auto-loading of docker-compose.override.yml, and that
+# override file carries the PROFILE assignment for the included goimg-datalayer
+# services (postgres/redis/etc.) — drop it and `--profile core` starts nothing.
+# So all three files must be listed explicitly, in order.
+#
+# This overlay overrides only `api` and `frontend`:
+#   - api: golang+CGO(vips) dev image, ./goimg-datalayer bind-mounted, go
+#     module/build caches + the `air` binary in named volumes -> editing a .go
+#     file makes `air` recompile+restart the server in-place (~1-3s once warm).
+#   - frontend: node:25 + corepack, ./goimg-user bind-mounted, `yarn dev:webpack`
+#     (Next dev HMR); node_modules and .next live in named volumes so the host's
+#     macOS-arch node_modules never clobbers the container's.
+#
+# Two goimg-specific notes:
+#   - The dev images live in ./docker (Dockerfile.api.dev / Dockerfile.frontend.dev),
+#     NOT in the component checkouts: goimg-datalayer/goimg-user stay pristine for
+#     the parallel per-repo workflow. Overriding build.context to ./docker (the
+#     images COPY nothing) also sidesteps the compose merge trap where a service
+#     with both an inherited `build:` and a new `image:` would still build the
+#     PROD Dockerfile.
+#   - NEXT_PUBLIC_GOIMG_API_URL is a RUNTIME env here (next dev inlines it on the
+#     fly), unlike prod where it's a build arg baked into the image. It must be
+#     reachable from the BROWSER, i.e. the host-published api port, NOT
+#     http://api:8080 (that name only resolves inside the compose network).
+#
+# postgres / redis / jwt-keygen / migrate and every depends_on edge, env default,
+# port mapping, and volume are inherited unchanged from the base + included files.
+services:
+  api:
+    # Override build.context to ./docker so the merged build uses the dev image
+    # (Dockerfile.api.dev) instead of the inherited prod docker/Dockerfile.api.
+    # The dev image COPYs nothing, so ./docker is a fine (tiny) context.
+    build:
+      context: ./docker
+      dockerfile: Dockerfile.api.dev
+    image: goimg-api-dev
+    environment:
+      # bimg/libvips is CGO; the bind-mounted tree is a git checkout owned by a
+      # different uid inside the container, so disable VCS stamping to avoid
+      # `go build` failing on "dubious ownership".
+      CGO_ENABLED: "1"
+      GOFLAGS: "-buildvcs=false"
+    volumes:
+      # Live source. The inherited jwt_certs (ro) + api_uploads named-volume
+      # mounts nest under /app and keep working (certs/uploads come from the
+      # volumes, not the source tree).
+      - ./goimg-datalayer:/app:cached
+      # /go holds the module cache (/go/pkg/mod) AND the installed air binary
+      # (/go/bin) — one named volume so later boots skip both re-downloads.
+      - go_path:/go
+      - go_build_cache:/root/.cache/go-build
+    # `air` is installed at runtime (pinned) into the /go volume on first boot,
+    # then configured entirely via CLI flags — no .air.toml is added to the
+    # component repo. Build target is ./cmd/api (CGO on). $$ escapes compose
+    # interpolation so $PATH reaches the shell verbatim.
+    command:
+      - sh
+      - -ec
+      - |
+        export PATH="$$PATH:/go/bin"
+        if ! command -v air >/dev/null 2>&1; then
+          echo "==> installing air (first run only; cached in the /go volume afterwards)"
+          go install github.com/air-verse/air@v1.67.0
+        fi
+        exec air \
+          --build.cmd 'go build -o /tmp/goimg-api ./cmd/api' \
+          --build.bin '/tmp/goimg-api' \
+          --build.include_ext 'go' \
+          --build.exclude_dir 'tmp,vendor,node_modules,migrations,docs,docker' \
+          --build.stop_on_error true \
+          --build.delay 300 \
+          --build.poll true \
+          --build.poll_interval 500
+    # The dev image bakes no HEALTHCHECK (prod's lives in Dockerfile.api). Define
+    # one against the dependency-free liveness route (/health). Generous
+    # start_period covers the cold first build (go mod download + full CGO
+    # compile) before the caches are warm.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 300s
+
+  frontend:
+    # Override build.context to ./docker so the merged build uses the dev image
+    # (Dockerfile.frontend.dev) instead of the inherited prod goimg-user build.
+    # The inherited NEXT_PUBLIC_GOIMG_API_URL build arg is harmless here — the
+    # dev image ignores it; the runtime env below is what `next dev` reads.
+    build:
+      context: ./docker
+      dockerfile: Dockerfile.frontend.dev
+    image: goimg-frontend-dev
+    volumes:
+      - ./goimg-user:/app:cached
+      - frontend_node_modules:/app/node_modules
+      - frontend_next:/app/.next
+    environment:
+      NODE_ENV: development
+      NEXT_TELEMETRY_DISABLED: "1"
+      # corepack: auto-download yarn@4.6.0 non-interactively (no TTY prompt).
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      # Skip Cypress's binary download during `yarn install` — it isn't needed to
+      # run the dev server and its musl/alpine download is flaky.
+      CYPRESS_INSTALL_BINARY: "0"
+      # Polling: macOS bind mounts drop FS events across the mount boundary;
+      # Next's webpack watcher honours WATCHPACK_POLLING (and chokidar users
+      # CHOKIDAR_USEPOLLING). dev:webpack runs `next dev` (NOT turbopack, which
+      # drops FS events entirely under Docker Desktop on macOS).
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+      # Runtime (dev) — must be reachable from the BROWSER, i.e. the
+      # host-published api port, NOT http://api:8080 (container-only DNS).
+      NEXT_PUBLIC_GOIMG_API_URL: ${NEXT_PUBLIC_GOIMG_API_URL:-http://localhost:${HTTP_PORT:-8080}}
+    # Install deps into the node_modules volume, then run Next dev (webpack HMR).
+    command:
+      - sh
+      - -ec
+      - |
+        yarn install --immutable
+        exec yarn dev:webpack
+
+volumes:
+  go_path:
+  go_build_cache:
+  frontend_node_modules:
+  frontend_next:

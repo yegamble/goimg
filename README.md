@@ -55,6 +55,9 @@ neither needs manual attention.
 |---------|--------------|
 | `make dev` | Backend stack (postgres, redis, jwt-keygen, migrate, api :8080); run the frontend on the host for HMR. |
 | `make up` | Full stack in containers, including the frontend on :3000. |
+| `make dev-hot` | Full stack in Docker with live reload (see below); tail with `make dev-hot-logs`. |
+| `make dev-hot-down` | Stop the hot-reload stack; data volumes preserved. |
+| `make dev-hot-nuke` | **Destructive.** Stop hot-reload stack and delete all volumes (db data + caches). |
 | `make scan` | Core stack + ClamAV (:3310); the api must also be configured to use it. |
 | `make test` | Run **both** repos' canonical CI gates: `goimg-datalayer` `make ci-local`, `goimg-user` `yarn ci`. |
 | `make logs` | Tail all service logs. |
@@ -62,6 +65,34 @@ neither needs manual attention.
 | `make nuke` | **Destructive.** Stop the stack and delete data volumes (fresh start). |
 | `make env-check` | Show which env template the compose commands would use. |
 | `make help` | List all targets. |
+
+## Hot reload (`make dev-hot`)
+
+`make dev-hot` runs the **whole stack in Docker with live reload** — no image
+rebuilds while developing:
+
+- **api**: [`air`](https://github.com/air-verse/air) on the bind-mounted
+  `goimg-datalayer/` tree recompiles and restarts in ~1–3s on the same port
+  `:8080`. The dev image carries the CGO toolchain + libvips headers bimg needs;
+  air, the Go module cache, and the build cache all live in named volumes.
+- **frontend**: `next dev` (webpack + polling) on the bind-mounted `goimg-user/`
+  tree HMRs instantly; `node_modules` and `.next` live in named volumes so the
+  host's macOS-arch `node_modules` never clobbers the container's.
+
+**First run is slow** (once): volume seed, `go mod download`, a cold CGO/libvips
+compile, and `yarn install` — a few minutes; later starts are fast.
+`NEXT_PUBLIC_GOIMG_API_URL` is a **runtime** env here and must be a
+browser-reachable host URL, **not** `http://api:8080`; if you override
+`HTTP_PORT`, match it:
+
+```bash
+HTTP_PORT=8088 NEXT_PUBLIC_GOIMG_API_URL=http://localhost:8088 make dev-hot
+```
+
+The dev overlay only applies when `-f docker-compose.dev.yml` is passed; `make
+up`, `make dev`, and both component repos' Dockerfiles are untouched. The dev-only
+images live in this meta-repo under [`docker/`](docker/), so the
+`goimg-datalayer` / `goimg-user` checkouts stay pristine.
 
 ## Optional services
 

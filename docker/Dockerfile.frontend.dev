@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1
+# Dev-only image for `make dev-hot` (see ../docker-compose.dev.yml). NOT a
+# production artifact — prod builds an optimised Next.js image from goimg-user's
+# own Dockerfile. This image is just Node 25 with corepack enabled; it COPYs
+# nothing.
+#
+# The goimg-user source arrives as a runtime bind mount, deps are
+# `yarn install --immutable`ed at runtime into a named node_modules volume, and
+# it runs `yarn dev:webpack` (Next dev + HMR). It lives in the meta-repo
+# (context ./docker) rather than the component repo so the goimg-user checkout
+# stays pristine for the parallel per-repo workflow.
+FROM node:25-alpine
+
+# Node 25 no longer bundles corepack, and it DOES ship a classic yarn@1 shim at
+# /usr/local/bin/yarn. Drop that shim, install corepack, then enable it — this is
+# what resolves the pinned packageManager (yarn@4.6.0) from goimg-user's
+# package.json at runtime (the actual yarn download happens on first `yarn` call).
+RUN rm -f /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+    && npm install -g corepack@latest \
+    && corepack enable
+
+WORKDIR /app
+ENV NODE_ENV=development

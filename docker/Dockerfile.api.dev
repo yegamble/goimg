@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1
+# Dev-only image for `make dev-hot` (see ../docker-compose.dev.yml). NOT a
+# production artifact — prod builds a static, non-root binary from
+# goimg-datalayer/docker/Dockerfile.api. This image is deliberately minimal: the
+# full Go toolchain plus the CGO build deps bimg/libvips needs (gcc, musl-dev,
+# vips-dev, pkgconf), so `air` can recompile the bind-mounted ./goimg-datalayer
+# source tree in place.
+#
+# It COPYs nothing: the source arrives as a runtime bind mount and `air` itself
+# is `go install`ed at runtime into the named-volume-backed /go/bin, so the image
+# never needs rebuilding when air is bumped or the source changes. It lives in
+# the meta-repo (context ./docker) rather than the component repo so the
+# goimg-datalayer checkout stays pristine for the parallel per-repo workflow.
+FROM golang:1.25-alpine
+
+# CGO toolchain + libvips headers (bimg), plus git/ca-certificates so the runtime
+# `go install air` and module fetches work over HTTPS. busybox `wget` (already in
+# the base image) backs the compose healthcheck.
+RUN apk add --no-cache gcc musl-dev vips-dev pkgconf git ca-certificates
+
+WORKDIR /app
+ENV CGO_ENABLED=1

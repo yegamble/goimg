@@ -82,6 +82,16 @@ jobs:
       - name: Validate full-stack compose resolves
         run: docker compose --profile core config -q
 
+      # The dev hot-reload overlay is never applied alone: passing any explicit
+      # -f disables Compose's auto-loading of docker-compose.override.yml, so the
+      # whole chain (base + override + dev) must be listed explicitly, in order —
+      # the override file carries the included services' profile assignment.
+      # `config` resolves without the component dirs existing (the dev images
+      # COPY nothing and build from ./docker), but keep this after the checkouts
+      # so it validates the same tree bootstrap.sh would produce.
+      - name: Validate dev hot-reload overlay chain resolves
+        run: docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.dev.yml --profile core --profile frontend config -q
+
       - name: Exercise bootstrap.sh's idempotent update path
         run: |
           if [ "${{ steps.user-checkout.outcome }}" = "success" ]; then
