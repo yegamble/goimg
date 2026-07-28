@@ -42,7 +42,7 @@ services:
   # volume (fresh named volumes are root-owned because /app/certs and
   # /app/uploads don't exist in the image).
   jwt-keygen:
-    image: alpine:3.21
+    image: alpine:3.24
     profiles: ["core"]
     restart: "no"
     volumes:
