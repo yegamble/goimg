@@ -71,7 +71,7 @@ services:
   # downloads goose, later runs are near-instant). Credentials match the
   # hardcoded values in the included postgres service.
   migrate:
-    image: golang:1.25-alpine
+    image: golang:1.26-alpine
     profiles: ["core"]
     restart: "no"
     depends_on:
