@@ -9,8 +9,12 @@ A clean-room, Flickr-inspired image gallery platform. goimg is split across
 | [`goimg-user`](https://github.com/yegamble/goimg-user) | Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS v4, Catalyst UI |
 
 Each repo is self-contained — its own `go.mod` / `package.json`, Docker setup, and
-GitHub Actions CI. The frontend consumes the backend's HTTP API at runtime via
-`NEXT_PUBLIC_GOIMG_API_URL`, with no build-time coupling.
+GitHub Actions CI. The repos share no code: the only seam between them is the
+backend's HTTP API. `NEXT_PUBLIC_GOIMG_API_URL` is the reserved convention for
+the frontend's API base URL — today the frontend still renders mock data (no API
+client is wired yet), and being a `NEXT_PUBLIC_*` variable it gets **inlined at
+build time** into the frontend bundle/image (see
+[`docs/architecture.md`](docs/architecture.md)).
 
 ## Prerequisites
 
