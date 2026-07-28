@@ -33,12 +33,14 @@ include:
   - path: ./goimg-datalayer/docker/docker-compose.yml
 
 services:
-  # One-shot RS256 keypair generator. The api REQUIRES JWT RS256 keys at
-  # JWT_PRIVATE_KEY_PATH / JWT_PUBLIC_KEY_PATH; without them auth fails at boot.
-  # Generates into the jwt_certs named volume only if missing, then fixes
-  # ownership so the api's non-root user (10001, see Dockerfile.api) can read
-  # the keys and write to the uploads volume (fresh named volumes are
-  # root-owned because /app/certs and /app/uploads don't exist in the image).
+  # One-shot RS256 keypair generator. The api REQUIRES JWT RS256 keys of at
+  # least 4096 bits at JWT_PRIVATE_KEY_PATH / JWT_PUBLIC_KEY_PATH; without them
+  # auth fails at boot. Generates into the jwt_certs named volume when the key
+  # is missing OR undersized (self-heals volumes seeded by the older 2048-bit
+  # version of this service), then fixes ownership so the api's non-root user
+  # (10001, see Dockerfile.api) can read the keys and write to the uploads
+  # volume (fresh named volumes are root-owned because /app/certs and
+  # /app/uploads don't exist in the image).
   jwt-keygen:
     image: alpine:3.21
     profiles: ["core"]
@@ -51,9 +53,9 @@ services:
       - -ec
       - |
         apk add --no-cache openssl >/dev/null
-        if [ ! -f /certs/private.pem ]; then
-          echo "==> generating RSA keypair for JWT signing"
-          openssl genrsa -out /certs/private.pem 2048
+        if ! openssl rsa -in /certs/private.pem -noout -text 2>/dev/null | grep -q "(4096 bit"; then
+          echo "==> generating 4096-bit RSA keypair for JWT signing"
+          openssl genrsa -out /certs/private.pem 4096
           openssl rsa -in /certs/private.pem -pubout -out /certs/public.pem
         fi
         chown -R 10001:10001 /certs /uploads
