@@ -7,7 +7,10 @@
 set -euo pipefail
 
 OWNER="${GOIMG_GH_OWNER:-yegamble}"
-COMPONENTS=(goimg-datalayer goimg-user)
+# goimg-user is currently a PRIVATE repo: cloning it needs git credentials with
+# access. Environments without them (e.g. CI) can bootstrap a subset:
+#   GOIMG_BOOTSTRAP_COMPONENTS="goimg-datalayer" ./bootstrap.sh
+read -r -a COMPONENTS <<<"${GOIMG_BOOTSTRAP_COMPONENTS:-goimg-datalayer goimg-user}"
 
 for r in "${COMPONENTS[@]}"; do
   if [ -d "$r/.git" ]; then

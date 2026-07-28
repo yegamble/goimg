@@ -22,6 +22,13 @@ GitHub Actions CI. The frontend consumes the backend's HTTP API at runtime via
 `bootstrap.sh` clones the two sibling checkouts (`goimg-datalayer`, `goimg-user`)
 automatically; they are git-ignored by this repo.
 
+> **Note:** `goimg-user` is currently a **private** repository — cloning it
+> requires git credentials with access. Without them,
+> `GOIMG_BOOTSTRAP_COMPONENTS="goimg-datalayer" ./bootstrap.sh` bootstraps the
+> backend alone, and `meta-ci` degrades gracefully (it validates the frontend
+> checkout only when a `COMPONENTS_READ_TOKEN` repo secret is configured or the
+> repo is made public).
+
 ## Quick start
 
 ```bash

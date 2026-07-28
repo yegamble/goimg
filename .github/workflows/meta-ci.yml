@@ -55,12 +55,24 @@ jobs:
           path: goimg-datalayer
           persist-credentials: false
 
-      - name: Check out goimg-user (for bootstrap idempotency)
+      # goimg-user is currently PRIVATE, so the default repo-scoped GITHUB_TOKEN
+      # cannot read it. Configure a COMPONENTS_READ_TOKEN secret (fine-grained
+      # PAT with read access to yegamble/goimg-user) — or make the repo public —
+      # to run the full validation; without it the goimg-user-dependent steps
+      # degrade gracefully instead of failing the workflow.
+      - name: Check out goimg-user (private; best-effort)
+        id: user-checkout
+        continue-on-error: true
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           repository: yegamble/goimg-user
           path: goimg-user
+          token: ${{ secrets.COMPONENTS_READ_TOKEN || github.token }}
           persist-credentials: false
+
+      - name: Note skipped goimg-user checks
+        if: steps.user-checkout.outcome == 'failure'
+        run: echo "::notice::goimg-user is private and no COMPONENTS_READ_TOKEN secret is configured — bootstrap idempotency runs for goimg-datalayer only."
 
       # The `core` profile includes postgres/redis (profile-assigned by the
       # auto-loaded docker-compose.override.yml) + jwt-keygen/migrate/api. The
@@ -72,6 +84,10 @@ jobs:
 
       - name: Exercise bootstrap.sh's idempotent update path
         run: |
-          ./bootstrap.sh
+          if [ "${{ steps.user-checkout.outcome }}" = "success" ]; then
+            ./bootstrap.sh
+            test -d goimg-user/.git
+          else
+            GOIMG_BOOTSTRAP_COMPONENTS="goimg-datalayer" ./bootstrap.sh
+          fi
           test -d goimg-datalayer/.git
-          test -d goimg-user/.git
