@@ -1,0 +1,77 @@
+name: meta-ci
+
+# Validates the meta-repo itself: bootstrap.sh is a sane script and the full-stack
+# docker-compose (which `include:`s goimg-datalayer's compose) resolves correctly.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: External actions use immutable commit pins
+        run: |
+          bad=$(
+            grep -rnE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+' .github/workflows \
+              | grep -vE 'uses:[[:space:]]+\./' \
+              | grep -vE '@[0-9a-f]{40}([[:space:]]+#.*)?[[:space:]]*$' || true
+          )
+          if [ -n "$bad" ]; then
+            echo "::error::External actions must be pinned to a full 40-character commit SHA:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+          echo "OK: every external action uses an immutable commit pin."
+
+      - name: Lint bootstrap.sh
+        run: |
+          bash -n bootstrap.sh
+          shellcheck bootstrap.sh
+
+      # docker-compose.yml `include:`s ./goimg-datalayer/docker/docker-compose.yml
+      # and adds jwt-keygen/migrate/api services with build context
+      # ./goimg-datalayer, plus the frontend from ./goimg-user, so BOTH component
+      # repos must be present to resolve the full config. Check them out the same
+      # way bootstrap.sh would (public repos, no token needed).
+      - name: Check out goimg-datalayer (for compose include)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: yegamble/goimg-datalayer
+          path: goimg-datalayer
+          persist-credentials: false
+
+      - name: Check out goimg-user (for bootstrap idempotency)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: yegamble/goimg-user
+          path: goimg-user
+          persist-credentials: false
+
+      # The `core` profile includes postgres/redis (profile-assigned by the
+      # auto-loaded docker-compose.override.yml) + jwt-keygen/migrate/api. The
+      # frontend profile is intentionally NOT activated here; its CI lives in
+      # goimg-user. This plain `docker compose` auto-loads
+      # docker-compose.override.yml (the included services' profile assignment).
+      - name: Validate full-stack compose resolves
+        run: docker compose --profile core config -q
+
+      - name: Exercise bootstrap.sh's idempotent update path
+        run: |
+          ./bootstrap.sh
+          test -d goimg-datalayer/.git
+          test -d goimg-user/.git

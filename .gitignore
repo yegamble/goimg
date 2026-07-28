@@ -1,0 +1,21 @@
+# Component repositories — cloned by ./bootstrap.sh as INDEPENDENT git checkouts.
+# They are not tracked by this meta-repo (each has its own github.com/yegamble/<name> repo).
+/goimg-datalayer/
+/goimg-user/
+
+# Logs / OS / temp
+*.log
+.DS_Store
+Thumbs.db
+*.tmp
+.temp/
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Stray package-manager artifacts from ad-hoc npx/pnpm-dlx runs (no JS package at the meta-repo root)
+/node_modules/
+/.pnpm-store/

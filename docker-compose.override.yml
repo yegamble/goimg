@@ -1,0 +1,31 @@
+# Auto-loaded override — every plain `docker compose ...` in this repo implicitly
+# merges `-f docker-compose.yml -f docker-compose.override.yml`.
+#
+# Its job: assign PROFILES to the services DEFINED in the INCLUDED
+# goimg-datalayer/docker/docker-compose.yml, so `docker compose --profile core up`
+# starts only what the core stack needs (postgres + redis) instead of every
+# dependency service. This lives in a SEPARATE override file rather than in
+# docker-compose.yml because redeclaring an included service inside the same
+# file that `include:`s it is rejected by Compose with
+# "services.<name> conflicts with imported resource". The `-f` override-merge
+# path (this file) is ADDITIVE and works across Compose versions.
+#
+# Profiles:
+#   core — postgres, redis (plus jwt-keygen/migrate/api from docker-compose.yml)
+#   scan — clamav malware scanning (make scan)
+#   ipfs — kubo IPFS node (forward-compat; the api currently wires a no-op stub)
+#   s3   — MinIO S3-compatible object storage
+#
+# Verify: `docker compose --profile core config --services` should list only
+# the core services.
+services:
+  postgres:
+    profiles: ["core"]
+  redis:
+    profiles: ["core"]
+  clamav:
+    profiles: ["scan"]
+  ipfs:
+    profiles: ["ipfs"]
+  minio:
+    profiles: ["s3"]

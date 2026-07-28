@@ -1,0 +1,163 @@
+# Full local stack for goimg.
+#
+# Brings up the goimg-datalayer dependencies (postgres, redis, and the optional
+# clamav/ipfs/minio) by INCLUDING goimg-datalayer's own compose file, so this
+# stays a thin wrapper with the dependency definitions living in exactly one
+# place (goimg-datalayer/docker/docker-compose.yml). This file ADDS what that
+# file deliberately leaves out: JWT key generation, goose migrations, the api
+# container itself, and the containerised frontend.
+#
+# Run ./bootstrap.sh first so ./goimg-datalayer and ./goimg-user exist, then:
+#
+#   make dev            # backend stack up; frontend via `yarn dev` for HMR
+#   make up             # backend stack + the containerised frontend (:3000)
+#
+# or raw compose:
+#   docker compose --profile core up --build
+#   docker compose --profile core --profile frontend up --build
+#
+# Environments: pass an env template (see env/):
+#   docker compose --env-file env/local.env --profile core --profile frontend up -d
+#
+# NOTE: NEXT_PUBLIC_GOIMG_API_URL is baked into the frontend image at BUILD time
+# (Next.js inlines NEXT_PUBLIC_* into the client bundle) — changing it requires
+# rebuilding the frontend image, not just restarting it.
+#
+# NOTE: profile assignment for the INCLUDED services (postgres, redis, clamav,
+# ipfs, minio) lives in docker-compose.override.yml — NOT here — because
+# redeclaring an included service inside the SAME file that `include:`s it is
+# rejected by Compose ("services.postgres conflicts with imported resource").
+# The override file is auto-loaded by every plain `docker compose` command; see
+# its header for details.
+include:
+  - path: ./goimg-datalayer/docker/docker-compose.yml
+
+services:
+  # One-shot RS256 keypair generator. The api REQUIRES JWT RS256 keys at
+  # JWT_PRIVATE_KEY_PATH / JWT_PUBLIC_KEY_PATH; without them auth fails at boot.
+  # Generates into the jwt_certs named volume only if missing, then fixes
+  # ownership so the api's non-root user (10001, see Dockerfile.api) can read
+  # the keys and write to the uploads volume (fresh named volumes are
+  # root-owned because /app/certs and /app/uploads don't exist in the image).
+  jwt-keygen:
+    image: alpine:3.21
+    profiles: ["core"]
+    restart: "no"
+    volumes:
+      - jwt_certs:/certs
+      - api_uploads:/uploads
+    entrypoint: /bin/sh
+    command:
+      - -ec
+      - |
+        apk add --no-cache openssl >/dev/null
+        if [ ! -f /certs/private.pem ]; then
+          echo "==> generating RSA keypair for JWT signing"
+          openssl genrsa -out /certs/private.pem 2048
+          openssl rsa -in /certs/private.pem -pubout -out /certs/public.pem
+        fi
+        chown -R 10001:10001 /certs /uploads
+        chmod 0400 /certs/private.pem
+        chmod 0444 /certs/public.pem
+        echo "==> jwt certs + uploads volume ready"
+    networks:
+      - default
+
+  # One-shot goose migration runner. goimg-datalayer's migrations are NOT run
+  # by any binary — the goose CLI applies migrations/ directly. The go_migrate_cache
+  # volume keeps the module + build cache so re-runs are fast (first run
+  # downloads goose, later runs are near-instant). Credentials match the
+  # hardcoded values in the included postgres service.
+  migrate:
+    image: golang:1.25-alpine
+    profiles: ["core"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./goimg-datalayer/migrations:/migrations:ro
+      - go_migrate_cache:/go
+    environment:
+      GOCACHE: /go/.cache/go-build
+    command:
+      - go
+      - run
+      - github.com/pressly/goose/v3/cmd/goose@v3.24.2
+      - -dir
+      - /migrations
+      - postgres
+      - postgres://goimg:goimg_dev_password@postgres:5432/goimg?sslmode=disable
+      - up
+    networks:
+      - default
+
+  # goimg-datalayer HTTP API (chi, :8080 in-container). DB/Redis config is
+  # discrete env vars (DB_HOST/DB_PORT/... — not DATABASE_URL); values match the
+  # included postgres/redis services. Certs are mounted read-only from the
+  # jwt-keygen volume; uploads persist in api_uploads.
+  api:
+    profiles: ["core"]
+    build:
+      context: ./goimg-datalayer
+      dockerfile: docker/Dockerfile.api
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: goimg
+      DB_PASSWORD: goimg_dev_password
+      DB_NAME: goimg
+      DB_SSL_MODE: disable
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
+      JWT_PRIVATE_KEY_PATH: /app/certs/private.pem
+      JWT_PUBLIC_KEY_PATH: /app/certs/public.pem
+      STORAGE_BASE_PATH: /app/uploads
+      BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+    volumes:
+      - jwt_certs:/app/certs:ro
+      - api_uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      jwt-keygen:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - default
+
+  # Containerised Next.js frontend. NEXT_PUBLIC_GOIMG_API_URL is a BUILD-time
+  # arg (see the NOTE in the header): it must be a browser-reachable URL for the
+  # api's host-published port, not http://api:8080.
+  frontend:
+    profiles: ["frontend"]
+    build:
+      context: ./goimg-user
+      args:
+        NEXT_PUBLIC_GOIMG_API_URL: ${NEXT_PUBLIC_GOIMG_API_URL:-http://localhost:8080}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - default
+
+volumes:
+  jwt_certs:
+  api_uploads:
+  go_migrate_cache:
+
+# The included goimg-datalayer compose names the app's DEFAULT network
+# `goimg-network` (its top-level `networks.default.name`). `include:` merges
+# that top-level resource here, so every service above attaches to the network
+# KEY `default` and lands on `goimg-network` alongside postgres/redis/etc.
